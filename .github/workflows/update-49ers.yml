@@ -1,3 +1,12 @@
+# Save this file inside your personal GitHub repo at:
+#   .github/workflows/update-49ers.yml
+#
+# One-time auto-sync setup (so you NEVER have to manually upload .py edits again):
+#   1. Update your Google Apps Script Code.gs (supports ?bundle=1) and redeploy New version.
+#   2. In GitHub: Settings -> Secrets and variables -> Actions -> New repository secret:
+#        Name:  APPS_SCRIPT_URL
+#        Value: your Apps Script /exec URL
+
 name: Update 49ers Roster & Playoff Center
 
 on:
@@ -55,14 +64,36 @@ jobs:
                   raise ValueError("Bundle missing fetch_and_build.py")
               validated = {}
               for name, code in bundle.items():
-                  if not re.fullmatch(r"[A-Za-z0-9_]+\.py", str(name)):
-                      continue
-                  if not isinstance(code, str) or len(code) < 50:
-                      continue
-                  ast.parse(code, filename=name)
-                  validated[name] = code
-              if "fetch_and_build.py" not in validated:
-                  raise ValueError("Validated bundle missing fetch_and_build.py")
+                  if re.fullmatch(r"[A-Za-z0-9_]+\.py", str(name)):
+                      if not isinstance(code, str) or len(code) < 50:
+                          continue
+                      ast.parse(code, filename=name)
+                      validated[name] = code
+                  elif re.fullmatch(r"playoff_regression_cases[A-Za-z0-9_]*\.json", str(name)) or name == "team_logos.json":
+                      if not isinstance(code, str) or len(code) < 20:
+                          continue
+                      json.loads(code)
+                      validated[name] = code
+              REQUIRED_BUNDLE = {
+                  "fetch_and_build.py",
+                  "playoff_engine.py",
+                  "news_engine.py",
+                  "awards_engine.py",
+                  "jerseys_engine.py",
+                  "videos_engine.py",
+                  "glossary_data.py",
+                  "test_playoff_engine.py",
+                  "team_logos.json",
+                  "playoff_regression_cases.json",
+                  "playoff_regression_cases_r23.json",
+                  "playoff_regression_cases_r25.json",
+                  "playoff_regression_cases_r36.json",
+                  "playoff_regression_cases_r37.json",
+                  "playoff_regression_cases_r38.json",
+              }
+              missing_req = sorted(REQUIRED_BUNDLE - set(validated.keys()))
+              if missing_req:
+                  raise ValueError(f"Incomplete Drive bundle (missing: {', '.join(missing_req)})")
               src_dir = Path("source")
               src_dir.mkdir(parents=True, exist_ok=True)
               for name, code in sorted(validated.items()):
@@ -72,8 +103,59 @@ jobs:
               print(f"Warning: Drive auto-sync skipped ({exc}); using repo source/*.py.")
           EOF
 
+      - name: Run playoff & dashboard regression tests (mandatory gate)
+        run: |
+          for req in \
+            source/test_playoff_engine.py \
+            source/playoff_regression_cases.json \
+            source/playoff_regression_cases_r23.json \
+            source/playoff_regression_cases_r25.json \
+            source/playoff_regression_cases_r36.json \
+            source/playoff_regression_cases_r37.json \
+            source/playoff_regression_cases_r38.json; do
+            if [ ! -f "$req" ]; then
+              echo "ERROR: Required regression test file missing: $req" >&2
+              exit 1
+            fi
+          done
+          python3 source/test_playoff_engine.py --require-node
+
       - name: Fetch live roster, standings, odds, weather & build HTML
         run: python3 source/fetch_and_build.py --force-rebuild --json-summary
+
+      - name: Verify generated web artifacts before publishing
+        run: |
+          python3 - << 'EOF'
+          import json
+          from pathlib import Path
+
+          web = Path("web")
+          for fname in ("index.html", "mobile.html"):
+              p = web / fname
+              assert p.is_file(), f"Missing generated HTML: {p}"
+              txt = p.read_text(encoding="utf-8")
+              assert len(txt) > 100_000, f"Generated HTML too small: {p} ({len(txt)} bytes)"
+              assert "const ROSTER_DATA =" in txt, f"Missing embedded ROSTER_DATA in {p}"
+          rj = json.loads((web / "roster.json").read_text(encoding="utf-8"))
+          act = len(rj.get("active") or [])
+          assert 40 <= act <= 60, f"Implausible active roster count in web/roster.json: {act}"
+          fh = rj.get("feed_health") or {}
+          assert fh.get("playoffs", {}).get("status") != "unavailable", f"Playoffs feed unavailable: {fh.get('playoffs')}"
+          assert (rj.get("playoffs") or {}).get("conferences", {}).get("NFC"), "Missing NFC standings in web/roster.json"
+          import os, re, shutil, subprocess, tempfile
+          node_bin = shutil.which("node")
+          assert node_bin, "Required `node` binary missing on ubuntu-latest runner!"
+          m = re.search(r"<script>(.*)</script>\s*</body>", (web / "index.html").read_text(encoding="utf-8"), re.S)
+          assert m, "Missing inline <script> block in index.html"
+          with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as tf:
+              tf.write(m.group(1))
+              js_path = tf.name
+          try:
+              subprocess.run([node_bin, "--check", js_path], check=True)
+          finally:
+              os.unlink(js_path)
+          print(f"Verified web artifacts OK: index.html, mobile.html, roster.json (active={act}, feeds={len(fh)})")
+          EOF
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
