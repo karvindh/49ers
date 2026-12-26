@@ -32,6 +32,46 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Auto-sync latest scripts from Google Drive (optional fallback to repo)
+        env:
+          APPS_SCRIPT_URL: ${{ secrets.APPS_SCRIPT_URL }}
+        run: |
+          python3 - << 'EOF'
+          import ast, json, os, re, urllib.request
+          from pathlib import Path
+
+          base = (os.environ.get("APPS_SCRIPT_URL") or "").strip()
+          if not base:
+              print("APPS_SCRIPT_URL secret not set; building with repo source/*.py.")
+              raise SystemExit(0)
+
+          sep = "&" if "?" in base else "?"
+          url = f"{base}{sep}bundle=1"
+          try:
+              req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+              raw = urllib.request.urlopen(req, timeout=25).read().decode("utf-8")
+              bundle = json.loads(raw)
+              if not isinstance(bundle, dict) or "fetch_and_build.py" not in bundle:
+                  raise ValueError("Bundle missing fetch_and_build.py")
+              validated = {}
+              for name, code in bundle.items():
+                  if not re.fullmatch(r"[A-Za-z0-9_]+\.py", str(name)):
+                      continue
+                  if not isinstance(code, str) or len(code) < 50:
+                      continue
+                  ast.parse(code, filename=name)
+                  validated[name] = code
+              if "fetch_and_build.py" not in validated:
+                  raise ValueError("Validated bundle missing fetch_and_build.py")
+              src_dir = Path("source")
+              src_dir.mkdir(parents=True, exist_ok=True)
+              for name, code in sorted(validated.items()):
+                  (src_dir / name).write_text(code, encoding="utf-8")
+                  print(f"Synced from Drive: source/{name} ({len(code):,} bytes)")
+          except Exception as exc:
+              print(f"Warning: Drive auto-sync skipped ({exc}); using repo source/*.py.")
+          EOF
+
       - name: Fetch live roster, standings, odds, weather & build HTML
         run: python3 source/fetch_and_build.py --force-rebuild --json-summary
 
