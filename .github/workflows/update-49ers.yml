@@ -69,7 +69,7 @@ jobs:
                           continue
                       ast.parse(code, filename=name)
                       validated[name] = code
-                  elif re.fullmatch(r"playoff_regression_cases[A-Za-z0-9_]*\.json", str(name)) or name == "team_logos.json":
+                  elif re.fullmatch(r"playoff_regression_cases[A-Za-z0-9_]*\.json", str(name)) or name in ("team_logos.json", "sync_state.json"):
                       if not isinstance(code, str) or len(code) < 20:
                           continue
                       json.loads(code)
@@ -121,7 +121,7 @@ jobs:
           python3 source/test_playoff_engine.py --require-node
 
       - name: Fetch live roster, standings, odds, weather & build HTML
-        run: python3 source/fetch_and_build.py --force-rebuild --json-summary
+        run: python3 source/fetch_and_build.py --force-rebuild --preserve-revision --json-summary
 
       - name: Verify generated web artifacts before publishing
         run: |
